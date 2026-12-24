@@ -1477,6 +1477,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 // ---------- 起動 ----------
 document.addEventListener('pointerdown', () => Sound.unlock(), { once: true });
-if (!S.player) go('onboard');
-else if (S.active) go('timer');
-else go('home');
+// ホームはドリルやイベントの部品も使うので、すべてのファイルを読み終えてから始める（index.html の最後で呼ぶ）
+function boot() {
+  if (!S.player) go('onboard');
+  else if (S.active) go('timer');
+  else go('home');
+}
