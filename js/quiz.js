@@ -141,6 +141,8 @@ const Quiz = (() => {
     'r-chigaku': { name: '天気・川・星',     subj: 'rika' },
     'r-kagaku':  { name: 'ものの溶け方',     subj: 'rika' },
     'sh-chiri':  { name: '日本の地理',       subj: 'shakai' },
+    'sh-sangyo': { name: '産業・環境',       subj: 'shakai' },
+    'sh-chiiki': { name: '地方のようす',     subj: 'shakai' },
     'sh-rekishi': { name: '歴史',            subj: 'shakai' },
     'sh-komin':  { name: '政治・憲法',       subj: 'shakai' },
     'e-tango':   { name: '英単語',           subj: 'eigo' },
@@ -199,10 +201,25 @@ const Quiz = (() => {
     ['e-tango', 3, '「医者」を英語でいうと？', 'doctor', ['teacher', 'dentist', 'farmer'], ''],
   ];
   const BANK = BANK_ROWS.map(([tag, d, q, ans, wrongs, x], i) => ({ id: tag + '#' + i, tag, d, q, ans, wrongs, x }));
+  // 社会のフラッシュカード（js/event-cards.js）も4択の問題にして足す。
+  // まちがいの選択肢は、同じ種類の答え（◯◯県・◯◯市など、終わりの字が同じもの）を優先して選ぶ
+  if (typeof SW_CARDS !== 'undefined') {
+    const bare = a => a.replace(/[(（].*?[)）]/g, '').trim();
+    const rows = SW_CARDS.map(([deck, q, a], i) => ({ i, deck, q, a, b: bare(a) })).filter(r => r.b && r.b.length <= 16 && (r.b.match(/・/g) || []).length <= 2);
+    const near = (x, y) => x === y || x.includes(y) || y.includes(x) || x.split('・').some(p => y.split('・').includes(p));
+    for (const r of rows) {
+      const sign = x => x.q.startsWith('地図記号');   // 地図記号どうしでまぎらわしくする
+      const others = rows.filter(o => !near(o.b, r.b) && (!sign(r) || sign(o)));
+      const kind = x => x.b.slice(-1), same = others.filter(o => kind(o) === kind(r)), deck = others.filter(o => o.deck === r.deck);
+      const pool = [...new Set([...same.filter(o => o.deck === r.deck), ...same, ...deck, ...others].map(o => o.b))];
+      BANK.push({ id: 'sw#' + r.i, tag: r.deck >= 1 && r.deck <= 5 ? 'sh-sangyo' : r.deck >= 6 && r.deck <= 11 ? 'sh-chiiki' : 'sh-chiri', d: 2,
+        q: r.q.replace(/\?/g, '？'), ans: r.b, pool: pool.slice(0, 8), x: r.a !== r.b ? r.a : '' });
+    }
+  }
   const BANK_BY_ID = Object.fromEntries(BANK.map(b => [b.id, b]));
 
   function fromBank(b) {
-    const m = mcText(b.ans, b.wrongs);
+    const m = mcText(b.ans, b.wrongs || shuffle(b.pool));
     return { id: b.id, tag: b.tag, d: b.d, q: b.q, ...m, x: b.x || '' };
   }
   function makeGen(tag, d) {
@@ -415,6 +432,14 @@ const Quiz = (() => {
     return res;
   }
 
+  // まちがえた問題だけを解き直す（次に出す時期が早い順に n 問）
+  function missPlan(S, { subject = null, n = 10 } = {}) {
+    const list = Object.values(qs(S).miss).filter(m => TAGS[m.tag] && (!subject || TAGS[m.tag].subj === subject));
+    return shuffle(list.sort((a, b) => a.due.localeCompare(b.due)).slice(0, n).map(m => ({ ...unpackQ(m), why: ['まちがえた問題'], miss: true })));
+  }
+  // これまでに答えた数・正解した数（記録のログは最近の分しか残らないので、単元ごとの合計から出す）
+  function totals(S) { return Object.values(qs(S).tags).reduce((a, t) => ({ n: a.n + t.n, ok: a.ok + t.ok }), { n: 0, ok: 0 }); }
+
   // 今日の重点（ドリルを始める前に見せる）
   function focus(S, subject = null) {
     const day = todayKey();
@@ -435,5 +460,5 @@ const Quiz = (() => {
 
   const missCount = (S, subject = null, day = todayKey()) => Object.values(qs(S).miss).filter(m => m.due <= day && TAGS[m.tag] && (!subject || TAGS[m.tag].subj === subject)).length;
   const missTotal = S => Object.keys(qs(S).miss).length;
-  return { missCount, missTotal, rng, TAGS, GEN, BANK, BANK_BY_ID, blankQuiz, record, merge, profile, advice, plan, focus, setSize, weights, rewardFor, DAILY_REWARD_SETS };
+  return { missCount, missTotal, missPlan, totals, rng, TAGS, GEN, BANK, BANK_BY_ID, blankQuiz, record, merge, profile, advice, plan, focus, setSize, weights, rewardFor, DAILY_REWARD_SETS };
 })();

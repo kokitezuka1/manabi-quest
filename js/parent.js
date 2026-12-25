@@ -50,10 +50,11 @@ function render() {
       <a class="btn" href="index.html">ゲームを開く</a></section>`;
     return;
   }
-  root.innerHTML = headerHtml() + reviewHtml() + giftHtml() + quizHtml() + dayHtml() + weekHtml() + settingsHtml() + courseHtml() + resetHtml() + pinHtml() + footHtml();
+  root.innerHTML = headerHtml() + reviewHtml() + todoHtml() + dayHtml() + weekHtml() + yearHtml() + giftHtml() + quizHtml() + settingsHtml() + courseHtml() + resetHtml() + pinHtml() + footHtml();
   bind();
   bindCourse();
   bindReview();
+  bindTodo();
   bindGift();
   bindReset();
 }
@@ -84,7 +85,7 @@ function renderCloud(root) {
       <h2>お子さまの端末と連携</h2>
       <ol class="steps">
         <li>下のボタンで6桁のコードを出します（10分間有効）</li>
-        <li>お子さまの端末でゲームを開き、⚙️設定 →「保護者と連携する」を押します<br><small>まだゲームを始めていない端末なら、最初の画面の「おうちの人と連携して、前の記録を引き継ぐ」</small></li>
+        <li>お子さまの端末でゲームを開き、設定 →「保護者と連携する」を押します<br><small>まだゲームを始めていない端末なら、最初の画面の「おうちの人と連携して、前の記録を引き継ぐ」</small></li>
         <li>コードを入力すると連携完了。この画面が自動で切り替わります</li>
       </ol>
       ${codeHtml()}
@@ -98,11 +99,12 @@ function renderCloud(root) {
     bindCloud();
     return;
   }
-  root.innerHTML = headerHtml() + reviewHtml() + giftHtml() + quizHtml() + dayHtml() + weekHtml() + settingsHtml() + courseHtml() + resetHtml() + accountHtml(true) + footHtml();
+  root.innerHTML = headerHtml() + reviewHtml() + todoHtml() + dayHtml() + weekHtml() + yearHtml() + giftHtml() + quizHtml() + settingsHtml() + courseHtml() + resetHtml() + accountHtml(true) + footHtml();
   bind();
   bindCourse();
   bindCloud();
   bindReview();
+  bindTodo();
   bindGift();
   bindReset();
 }
@@ -113,7 +115,7 @@ function cloudState() {
   try { if (cloud.state && cloud.state.save) st = normalize(JSON.parse(cloud.state.save)); } catch (e) { /* 壊れたデータは無視 */ }
   const p = (cloud.fam && cloud.fam.parent) || {};
   st.parent = { ...defaultParent(), target: { ...defaultParent().target, ...(p.target || {}) }, priority: p.priority || [],
-    courseDefault: p.courseDefault ?? COURSE_STARS, courseStars: p.courseStars || {} };
+    courseDefault: p.courseDefault ?? COURSE_STARS, courseStars: p.courseStars || {}, morning: { ...MORNING_DEFAULT, ...(p.morning || {}) } };
   return st;
 }
 
@@ -193,9 +195,10 @@ function startCloudMode() {
       cloud.fam = fam;
       pruneReviews();
       pruneGifts();
+      pruneTodos();
       softRender();
     }));
-    cloud.offs.push(Cloud.watchChildState(user.uid, st => { cloud.state = st; pruneReviews(); pruneGifts(); softRender(); }));
+    cloud.offs.push(Cloud.watchChildState(user.uid, st => { cloud.state = st; pruneReviews(); pruneGifts(); pruneTodos(); softRender(); }));
   });
 }
 
@@ -223,30 +226,47 @@ function quizHtml() {
 // ---------- 勉強の承認 ----------
 // クラウドでは、承認したあと、お子さまの端末が⭐に反映するまで「反映待ち」と表示する
 function sentReviews() { return mode === 'cloud' && cloud.fam && cloud.fam.reviews || {}; }
+const commentDraft = {};   // 書きかけのひとこと（記録が届いて描き直されても消えないように）
+// 評価の3つのボタン。押すとそのまま承認になる
+function gradeBtns() {
+  return `<div class="grades">${[1, 2, 3].map(g => `<button class="btn g${g}" data-gr="${g}">${GRADES[g].name}</button>`).join('')}</div>`;
+}
+function workHtml(x, memo) {   // 子どもが書いた、やった内容と手ごたえ
+  return x.self || memo ? `<p class="work">${memo ? esc(memo) : ''}${x.self ? `<small>本人の手ごたえ：${SELF_LABELS[x.self]}</small>` : ''}</p>` : '';
+}
 function reviewHtml() {
-  const sent = sentReviews();
-  const ps = pendingSessions();
-  const todo = ps.filter(s => !sent[s.at]), waiting = ps.filter(s => sent[s.at]);
+  const sent = sentReviews(), sentT = sentTodoReviews();
+  const ps = pendingSessions(), todo = ps.filter(s => !sent[s.at]);
+  const wt = waitingTodos(), wtodo = wt.filter(t => !sentT[t.id]);
+  const waiting = ps.length - todo.length + wt.length - wtodo.length, n = todo.length + wtodo.length;
   const warn = mode === 'local' && !S.parent.pin
-    ? '<p class="alert">⚠️ 暗証番号が設定されていないため、お子さまが自分で承認できてしまいます。下の「暗証番号（PIN）」で設定してください。</p>' : '';
-  if (!ps.length) return `<section class="card review"><h2>勉強の承認</h2>${warn}<p class="muted">承認を待っている勉強はありません。</p>
-    <p class="note">お子さまが勉強を終えると、ここに申請が届きます。承認すると、勉強した時間に応じた⭐がお子さまに入ります。</p></section>`;
-  return `<section class="card review"><h2>勉強の承認 <span class="count">${todo.length}</span></h2>${warn}
-    <p class="note">内容を確認して承認すると⭐が入ります。実際より長いときは、時間を直してから承認してください。</p>
-    ${todo.length ? `<ul class="rv-list">${todo.slice().reverse().map(s => {
+    ? '<p class="alert">暗証番号が設定されていないため、お子さまが自分で承認できてしまいます。下の「暗証番号（PIN）」で設定してください。</p>' : '';
+  if (!ps.length && !wt.length) return `<section class="card review"><h2>評価を待っているもの</h2>${warn}<p class="muted">いまはありません。</p>
+    <p class="note">お子さまが勉強や「やること」を終えると、ここに届きます。</p></section>`;
+  const foot = k => `<input class="rv-c" maxlength="60" value="${esc(commentDraft[k] || '')}" placeholder="ひとこと（なくてもOK）" aria-label="ひとこと">`;
+  return `<section class="card review"><h2>評価を待っているもの <span class="count">${n}</span></h2>${warn}
+    <p class="note">できばえを選ぶと承認になり、お子さまにごほうびが入ります。ひとことは、お子さまのゲームに表示されます。</p>
+    <ul class="rv-list">${wtodo.slice().reverse().map(t => `<li data-todo="${t.id}">
+        <div class="rv-head"><span class="rv-sub">${esc(t.title)}</span><span class="rv-when">${dayLabel(t.day)} ${hhmm(t.doneAt)}</span></div>
+        <p class="note">やること・${SUBJECT_BY_ID[t.subject].name}・${TASK_SIZES[t.size].name}${t.due ? `・${t.day <= t.due ? '期限内' : '期限あと'}` : ''}・スター ${[1, 2, 3].map(g => todoStars(t, g)).join(' / ')}</p>
+        ${workHtml(t, t.memo)}${foot(t.id)}${gradeBtns()}
+        <button class="link rv-redo">やり直しにする</button></li>`).join('')}
+      ${todo.slice().reverse().map(s => {
       const sub = SUBJECT_BY_ID[s.subject];
       return `<li data-at="${s.at}">
-        <div class="rv-head"><span class="rv-when">${dayLabel(s.date)} ${s.late ? '<em class="tag late">入れ忘れ・あとから申請</em>' : `${hhmm(s.at - s.minutes * 60000)}〜${hhmm(s.at)}`}</span>
-          <span class="rv-sub">${s.course ? `📚 ${esc(courseName(s.course))}` : `${sub.icon} ${sub.name}`}${s.prio ? '<em class="prio">優先</em>' : ''}</span></div>
-        <div class="rv-body"><label class="rv-min"><input type="number" inputmode="numeric" min="1" max="${s.minutes}" value="${s.minutes}"> 分<small>申請 ${fmtMin(s.minutes)}${s.goalMet ? `・目標${s.goal}分達成` : ''}${s.course ? '・講座の⭐は時間によらず一定' : ''}${s.late ? '・承認すると経験値・冒険・連続記録にも入ります' : ''}</small></label>
-          <span class="rv-star">⭐<b>${s.stars}</b></span></div>
-        <div class="rv-btns"><button class="btn ghost rv-ng">却下</button><button class="btn rv-ok">承認</button></div></li>`;
+        <div class="rv-head"><span class="rv-sub">${s.course ? esc(courseName(s.course)) : sub.name}${s.prio ? '<em class="prio">優先</em>' : ''}</span>
+          <span class="rv-when">${dayLabel(s.date)} ${s.late ? '<em class="tag late">入れ忘れ</em>' : `${hhmm(s.at - s.minutes * 60000)}〜${hhmm(s.at)}`}</span></div>
+        <div class="rv-body"><label class="rv-min"><input type="number" inputmode="numeric" min="1" max="${s.minutes}" value="${s.minutes}"> 分<small>${s.goalMet ? `目標${s.goal}分を達成` : `申請 ${fmtMin(s.minutes)}`}${s.course ? '・スターは時間によらず一定' : ''}</small></label>
+          <span class="rv-star"><i class="i i-star"></i><b>${s.stars}</b></span></div>
+        ${workHtml(s, s.note)}${foot(s.at)}${gradeBtns()}
+        <button class="link rv-ng">却下する</button></li>`;
     }).join('')}</ul>
-    ${todo.length >= 2 ? `<div class="save-row"><button class="btn" id="rv-all">申請どおりにすべて承認（${todo.length}件）</button></div>` : ''}` : ''}
-    ${waiting.length ? `<p class="note">✓ 承認済み・お子さまの端末に反映待ち：${waiting.length}件（お子さまがゲームを開くと⭐が入ります）</p>` : ''}
+    ${n >= 2 ? `<div class="save-row"><button class="btn ghost" id="rv-all">すべて「${GRADES[2].name}」で承認（${n}件）</button></div>` : ''}
+    ${waiting ? `<p class="note">評価済みで、お子さまの端末に反映待ち：${waiting}件（ゲームを開くと届きます）</p>` : ''}
   </section>`;
 }
 async function decide(decisions) {
+  Object.keys(decisions).forEach(at => { delete commentDraft[at]; });
   if (mode === 'cloud') {
     try { await Cloud.saveReviews(cloud.user.uid, decisions); } catch (e) { toast('保存できませんでした'); return false; }
   } else {
@@ -256,29 +276,119 @@ async function decide(decisions) {
   render();
   return true;
 }
+async function decideTodos(decisions) {
+  Object.keys(decisions).forEach(id => { delete commentDraft[id]; });
+  if (mode === 'cloud') {
+    try { await Cloud.saveTodoReviews(cloud.user.uid, decisions); } catch (e) { toast('保存できませんでした'); return false; }
+  } else {
+    S = load();
+    reviewTodos(decisions);
+  }
+  render();
+  return true;
+}
 function bindReview() {
   $$('.rv-list li').forEach(li => {
+    const comment = () => $('.rv-c', li).value.trim();
+    $('.rv-c', li).oninput = e => { commentDraft[li.dataset.todo || li.dataset.at] = e.target.value; };
+    if (li.dataset.todo) {
+      const id = li.dataset.todo;
+      $$('[data-gr]', li).forEach(b => b.onclick = async () => {
+        if (await decideTodos({ [id]: { st: 'ok', grade: +b.dataset.gr, comment: comment(), at: Date.now() } })) toast(`「${GRADES[b.dataset.gr].name}」で評価しました`);
+      });
+      $('.rv-redo', li).onclick = async () => {
+        if (!comment()) { toast('どこを直すか、ひとことを書いてください'); $('.rv-c', li).focus(); return; }
+        if (await decideTodos({ [id]: { st: 'redo', comment: comment(), at: Date.now() } })) toast('やり直しにしました');
+      };
+      return;
+    }
     const s = S.sessions.find(x => String(x.at) === li.dataset.at);
     if (!s) return;
-    const inp = $('input', li), star = $('.rv-star b', li);
+    const inp = $('.rv-min input', li), star = $('.rv-star b', li);
     inp.oninput = () => { const v = Math.round(+inp.value); star.textContent = v >= 1 && v <= s.minutes ? reviewStars(s, v) : '—'; };
-    $('.rv-ok', li).onclick = async () => {
-      const v = Math.round(+inp.value);
+    $$('[data-gr]', li).forEach(b => b.onclick = async () => {
+      const v = Math.round(+inp.value), g = +b.dataset.gr;
       if (!(v >= 1 && v <= s.minutes)) { toast(`1〜${s.minutes}分で入力してください`); inp.focus(); return; }
-      if (await decide({ [s.at]: { st: 'ok', min: v } })) toast(`承認しました（⭐${reviewStars(s, v)}）`);
-    };
+      if (await decide({ [s.at]: { st: 'ok', min: v, grade: g, comment: comment() } })) toast(`「${GRADES[g].name}」で承認しました（スター${reviewStars(s, v) + GRADES[g].bonus}）`);
+    });
     $('.rv-ng', li).onclick = async () => {
-      if (!confirm(`${SUBJECT_BY_ID[s.subject].name} ${fmtMin(s.minutes)}を却下しますか？（⭐は入りません）`)) return;
-      if (await decide({ [s.at]: { st: 'ng' } })) toast('却下しました');
+      if (!confirm(`${SUBJECT_BY_ID[s.subject].name} ${fmtMin(s.minutes)}を却下しますか？（スターは入りません）`)) return;
+      if (await decide({ [s.at]: { st: 'ng', comment: comment() } })) toast('却下しました');
     };
   });
   if ($('#rv-all')) $('#rv-all').onclick = async () => {
-    const sent = sentReviews();
-    const list = pendingSessions().filter(s => !sent[s.at]);
-    if (!confirm(`${list.length}件をすべて申請どおりに承認しますか？`)) return;
-    if (await decide(Object.fromEntries(list.map(s => [s.at, { st: 'ok', min: s.minutes }])))) toast(`${list.length}件を承認しました`);
+    const list = pendingSessions().filter(s => !sentReviews()[s.at]), tl = waitingTodos().filter(t => !sentTodoReviews()[t.id]);
+    if (!confirm(`${list.length + tl.length}件をすべて「${GRADES[2].name}」で承認しますか？`)) return;
+    const a = !list.length || await decide(Object.fromEntries(list.map(s => [s.at, { st: 'ok', min: s.minutes, grade: 2 }])));
+    const b = !tl.length || await decideTodos(Object.fromEntries(tl.map(t => [t.id, { st: 'ok', grade: 2, at: Date.now() }])));
+    if (a && b) toast(`${list.length + tl.length}件を承認しました`);
   };
 }
+
+// ---------- やること ----------
+function sentTodoReviews() { return mode === 'cloud' && cloud.fam && cloud.fam.todoReviews || {}; }
+function sentTodos() { return mode === 'cloud' && cloud.fam && cloud.fam.todos || {}; }
+const blankTodo = () => ({ title: '', subject: 'other', size: 'm', due: '' });
+let todoDraft = blankTodo();   // 入力中の内容（再描画しても消えないように）
+function todoHtml() {
+  const d = todoDraft, sent = sentTodos(), have = new Set(S.todos.map(t => t.id));
+  const open = [...openTodos().filter(t => !(sent[t.id] && sent[t.id].del)), ...Object.values(sent).filter(t => !t.del && !have.has(t.id)).map(t => ({ ...t, sending: true }))];
+  const am = morningDone(), amText = MORNING_TOPICS.map(m => `${m.name} ${am[m.id] ? '終わり' : 'まだ'}`).join('・');
+  return `<section class="card todo"><h2>やること</h2>
+    <p class="note">宿題、テスト直し、急に出た用事など。足すとすぐ、お子さまのホーム画面に出ます。</p>
+    <label class="gift-row">何をやる？<input id="td-title" maxlength="${TASK_TITLE_MAX}" value="${esc(d.title)}" placeholder="例：理科のテスト直し"></label>
+    <div class="targets three"><label>教科<select id="td-subject">${SUBJECTS.map(x => `<option value="${x.id}" ${x.id === d.subject ? 'selected' : ''}>${x.name}</option>`).join('')}</select></label>
+      <label>大きさ<select id="td-size">${Object.entries(TASK_SIZES).map(([k, v]) => `<option value="${k}" ${k === d.size ? 'selected' : ''}>${v.name}（${v.hint}）</option>`).join('')}</select></label>
+      <label>期限<input id="td-due" type="date" min="${today()}" value="${d.due}"></label></div>
+    <div class="save-row"><button class="btn" id="td-add">足す</button></div>
+    ${open.length ? `<ul class="todo-list">${open.map(t => `<li><span><b>${esc(t.title)}</b><small>${SUBJECT_BY_ID[t.subject].name}・${TASK_SIZES[t.size].name}${t.due ? '・' + dueLabel(t.due) : ''}・${t.by === 'parent' ? '保護者から' : '本人が追加'}${t.sending ? '・送信中' : ''}${t.redo ? '・やり直し中' : ''}</small></span>
+      <button class="link" data-tdel="${t.id}">消す</button></li>`).join('')}</ul>` : '<p class="muted">いま残っているものはありません。</p>'}
+    <h3>朝の勉強（今日）</h3><p class="note">${amText}${morningStreak() > 1 ? `・${morningStreak()}日続いています` : ''}</p>
+  </section>`;
+}
+function bindTodo() {
+  const f = { title: '#td-title', subject: '#td-subject', size: '#td-size', due: '#td-due' };
+  if (!$(f.title)) return;
+  for (const [k, sel] of Object.entries(f)) $(sel).oninput = e => { todoDraft[k] = e.target.value; };
+  const push = async t => {
+    if (mode === 'cloud') {
+      try { await Cloud.sendTodo(cloud.user.uid, t); } catch (e) { toast('送れませんでした'); return false; }
+    } else { S = load(); applyParentTodos([t]); }
+    return true;
+  };
+  $('#td-add').onclick = async () => {
+    if (!todoDraft.title.trim()) { toast('何をやるかを書いてください'); $(f.title).focus(); return; }
+    const t = newTodo({ ...todoDraft, by: 'parent' });
+    if (!await push(t)) return;
+    todoDraft = blankTodo();
+    toast(`「${t.title}」を足しました`);
+    render();
+  };
+  $$('[data-tdel]').forEach(b => b.onclick = async () => {
+    const t = [...S.todos, ...Object.values(sentTodos())].find(x => x.id === b.dataset.tdel);
+    if (!t || !confirm(`「${t.title}」を消しますか？`)) return;
+    if (await push({ id: t.id, del: true })) { toast('消しました'); render(); }
+  });
+}
+// お子さまの端末に届いたやること・評価を、クラウドから消す
+function pruneTodos() {
+  if (!cloud.state) return;
+  const st = cloudState(), by = new Map(st.todos.map(t => [t.id, t]));
+  const ids = Object.values(sentTodos()).filter(t => { const m = by.get(t.id); return t.del ? !m || m.st !== 'todo' : !!m; }).map(t => t.id);
+  const rids = Object.entries(sentTodoReviews()).filter(([id, d]) => { const m = by.get(id); return !m || m.st !== 'wait' || (d.at && d.at < m.doneAt); }).map(([id]) => id);
+  if (ids.length || rids.length) Cloud.pruneTodos(cloud.user.uid, ids, rids).catch(() => {});
+}
+
+// ---------- 一年のまとめ ----------
+function yearHtml() {
+  const y = yearStats(reviewYear());
+  if (!y) return '';
+  return `<section class="card"><h2>${y.year}年のまとめ</h2>
+    <div class="stats"><div><small>勉強した日</small><b>${y.days}日</b></div><div><small>勉強時間</small><b>${fmtMin(y.min)}</b></div><div><small>最長の連続</small><b>${y.best}日</b></div></div>
+    <div class="subj-list">${y.subjects.map(x => `<div class="subj-row"><span class="sname">${x.sub.icon} ${x.sub.name}</span><span class="sbar"><i style="width:${x.min / y.subjects[0].min * 100}%"></i></span><span class="smin">${fmtMin(x.min)}</span></div>`).join('')}</div>
+    <p class="note">講座 ${y.courses}・やること ${y.todos}・ドリル ${y.quiz.n}問（正解${y.quiz.n ? Math.round(y.quiz.ok / y.quiz.n * 100) : 0}%）・「すばらしい」${y.praise}回。お子さまのゲームでは、12/20〜1/10にホームから「ふり返り」が見られます。あなたのひとことも、そこに出ます。</p></section>`;
+}
+
 // お子さまの端末に反映された承認を、クラウドから消す
 function pruneReviews() {
   const sent = sentReviews();
@@ -296,9 +406,9 @@ function courseHtml() {
   const dirty = JSON.stringify(d) !== JSON.stringify(S.parent);
   const starOf = id => d.courseStars[id] ?? d.courseDefault;
   return `<section class="card course-set">
-    <h2>講座の⭐</h2>
-    <p class="note">お子さまがゲームで受けた講座にチェックすると、承認の申請が届きます。承認すると、ここで決めた⭐が入ります（時間は勉強時間として記録されます）。</p>
-    <label class="gift-row">1講座の⭐（ふつう）<input id="c-default" type="number" inputmode="numeric" min="0" max="500" value="${d.courseDefault}"></label>
+    <h2>講座のスター</h2>
+    <p class="note">お子さまがゲームで受けた講座にチェックすると、承認の申請が届きます。承認すると、ここで決めたスターが入ります（時間は勉強時間として記録されます）。</p>
+    <label class="gift-row">1講座のスター（ふつう）<input id="c-default" type="number" inputmode="numeric" min="0" max="500" value="${d.courseDefault}"></label>
     <p class="note">講座ごとに変えたいときは、下の一覧で個別に入力してください（空欄にすると「ふつう」の数になります）。</p>
     ${COURSE_GROUPS.map(g => {
       const list = COURSES.filter(c => c.group === g.id);
@@ -307,7 +417,7 @@ function courseHtml() {
         <ul class="clist">${list.map(c => {
           const l = log[c.id];
           return `<li><span class="cn"><b>${esc(c.name)}</b> ${esc(c.desc)}<small>${c.page ? esc(c.page) + '・' : ''}${c.min ? fmtMin(c.min) : '時間の目安なし'}${l && l.ok ? `・受講${l.ok}回` : ''}${l && l.pending ? '・承認待ち' : ''}</small></span>
-            <label class="cs">⭐<input type="number" inputmode="numeric" min="0" max="500" data-cs="${c.id}" value="${d.courseStars[c.id] ?? ''}" placeholder="${d.courseDefault}"></label></li>`;
+            <label class="cs"><i class="i i-star"></i><input type="number" inputmode="numeric" min="0" max="500" data-cs="${c.id}" value="${d.courseStars[c.id] ?? ''}" placeholder="${d.courseDefault}"></label></li>`;
         }).join('')}</ul></details>`;
     }).join('')}
     <div class="save-row">
@@ -349,31 +459,31 @@ function giftHtml() {
   const waiting = sentGifts();
   const recent = S.gifts.slice(-5).reverse();
   const d = new Date();
-  return `<section class="card gift"><h2>⭐をプレゼント</h2>
-    <p class="note">お手伝いをしたときや、よくがんばった日などに、⭐を贈れます（1回 ${GIFT_MAX}個まで）。</p>
-    ${mode === 'local' && !S.parent.pin ? '<p class="alert">⚠️ 暗証番号が未設定のため、お子さまが自分で⭐を贈れてしまいます。下の「暗証番号（PIN）」で設定してください。</p>' : ''}
-    <div class="gift-presets">${GIFT_PRESETS.map(n => `<button class="btn ghost ${giftDraft.stars === n ? 'on' : ''}" data-g="${n}">⭐${n}</button>`).join('')}</div>
+  return `<section class="card gift"><h2>スターをプレゼント</h2>
+    <p class="note">お手伝いをしたときや、よくがんばった日などに、スターを贈れます（1回 ${GIFT_MAX}個まで）。</p>
+    ${mode === 'local' && !S.parent.pin ? '<p class="alert">暗証番号が未設定のため、お子さまが自分でスターを贈れてしまいます。下の「暗証番号（PIN）」で設定してください。</p>' : ''}
+    <div class="gift-presets">${GIFT_PRESETS.map(n => `<button class="btn ghost ${giftDraft.stars === n ? 'on' : ''}" data-g="${n}"><i class="i i-star"></i>${n}</button>`).join('')}</div>
     <label class="gift-row">個数<input id="g-stars" type="number" inputmode="numeric" min="1" max="${GIFT_MAX}" value="${giftDraft.stars}"></label>
     <label class="gift-row">ひとこと（なくてもOK）<input id="g-msg" maxlength="40" placeholder="例：お手伝いありがとう！" value="${esc(giftDraft.msg)}"></label>
-    <div class="save-row"><button class="btn" id="g-send">⭐${giftDraft.stars}を贈る</button></div>
-    ${waiting.length ? `<p class="note">🎁 お子さまの端末に届くのを待っています：⭐${waiting.reduce((a, g) => a + g.stars, 0)}（${waiting.length}件）。お子さまがゲームを開くと届きます。</p>` : ''}
+    <div class="save-row"><button class="btn" id="g-send"><i class="i i-star"></i>${giftDraft.stars}を贈る</button></div>
+    ${waiting.length ? `<p class="note">お子さまの端末に届くのを待っています：<i class="i i-star"></i>${waiting.reduce((a, g) => a + g.stars, 0)}（${waiting.length}件）。お子さまがゲームを開くと届きます。</p>` : ''}
     ${recent.length ? `<h3>最近のプレゼント</h3><ul class="gift-list">${recent.map(g => {
       const t = new Date(g.at);
-      return `<li><span>${t.getMonth() + 1}/${t.getDate()} ${hhmm(t)}</span><b>⭐${g.stars}</b><span class="gmsg">${esc(g.msg || '')}</span></li>`;
+      return `<li><span>${t.getMonth() + 1}/${t.getDate()} ${hhmm(t)}</span><b><i class="i i-star"></i>${g.stars}</b><span class="gmsg">${esc(g.msg || '')}</span></li>`;
     }).join('')}</ul>` : ''}
   </section>`;
 }
 function bindGift() {
   const inp = $('#g-stars'), msg = $('#g-msg'), btn = $('#g-send');
   if (!inp) return;
-  const sync = () => { const v = Math.round(+inp.value); giftDraft.stars = v; btn.textContent = v >= 1 && v <= GIFT_MAX ? `⭐${v}を贈る` : '贈る'; $$('[data-g]').forEach(b => b.classList.toggle('on', +b.dataset.g === v)); };
+  const sync = () => { const v = Math.round(+inp.value); giftDraft.stars = v; btn.textContent = v >= 1 && v <= GIFT_MAX ? `スター${v}を贈る` : '贈る'; $$('[data-g]').forEach(b => b.classList.toggle('on', +b.dataset.g === v)); };
   inp.oninput = sync;
   msg.oninput = () => { giftDraft.msg = msg.value; };
   $$('[data-g]').forEach(b => b.onclick = () => { inp.value = b.dataset.g; sync(); });
   btn.onclick = async () => {
     const stars = Math.round(+inp.value);
     if (!(stars >= 1 && stars <= GIFT_MAX)) { toast(`1〜${GIFT_MAX}個で入力してください`); inp.focus(); return; }
-    if (!confirm(`${S.player.name}さんに ⭐${stars} を贈りますか？`)) return;
+    if (!confirm(`${S.player.name}さんに スター${stars} を贈りますか？`)) return;
     const id = Date.now();
     const gift = { id, stars, msg: msg.value.trim().slice(0, 40), at: id };
     if (mode === 'cloud') {
@@ -383,7 +493,7 @@ function bindGift() {
       applyGifts([gift]);
     }
     giftDraft = { stars: 30, msg: '' };
-    toast(`⭐${stars}を贈りました`);
+    toast(`スター${stars}を贈りました`);
     render();
   };
 }
@@ -416,18 +526,18 @@ function resetHtml() {
       <li>仲間：${owned.length}体（${byRank.map(([r, n]) => `${RARITY[r].label} ${n}`).join('・')}）</li>
       <li>パートナー：${S.partner ? `${charName(S.partner)}（${RARITY[CHAR_BY_ID[S.partner].r].label}ランク Lv.${charLevel(S.partner)}・強さ ${charPower(S.partner)}）` : 'なし'}</li>
       <li>冒険：${now.region.flag} ${now.city.name}（${S.stage.i + 1}番目の街）</li>
-      <li>⭐ ${p.stars}・🎫 ${p.tickets}${contracts ? `・${contracts}` : ''}</li>
+      <li>スター ${p.stars}・<i class="i i-ticket"></i> ${p.tickets}${contracts ? `・${contracts}` : ''}</li>
     </ul>
     <h3>リセットすると</h3>
     <ul class="reset-now">
       <li>仲間：<b>${CHAR_BY_ID[plan.id].names[0]}</b>（Dランク Lv.1・強さ ${RARITY[1].base + RARITY[1].perLv}）だけになります</li>
       <li>冒険：<b>${to.region.flag} ${to.city.name}（${plan.stage + 1}番目の街）</b>${plan.stage < S.stage.i ? 'まで戻ります（Dランクで倒せる強さの街）' : 'のまま'}</li>
-      <li>一度クリアした街を倒し直しても、チケットと契約書は出ません（⭐は出ます）</li>
+      <li>一度クリアした街を倒し直しても、チケットと契約書は出ません（スターは出ます）</li>
       <li>レベル・勉強の記録・連続日数はそのままです</li>
     </ul>
     <label class="check"><input type="checkbox" id="rs-contracts" ${contracts ? 'checked' : 'disabled'}> 持っている契約書も消す${contracts ? '' : '（持っていません）'}</label>
-    <label class="check"><input type="checkbox" id="rs-stars"> ⭐とチケットも0にする</label>
-    <p class="note">⭐や契約書が残っていると、すぐにガチャで強い仲間を引き直せます。</p>
+    <label class="check"><input type="checkbox" id="rs-stars"> スターとチケットも0にする</label>
+    <p class="note">スターや契約書が残っていると、すぐにガチャで強い仲間を引き直せます。</p>
     <div class="save-row"><button class="btn danger" id="rs-go" ${waiting ? 'disabled' : ''}>リセットする</button></div>
     </details>
   </section>`;
@@ -460,7 +570,7 @@ function dayHtml() {
   const a = S.active;
   let status = '<span class="pill muted">目標未設定</span>';
   if (target) {
-    status = total >= target ? '<span class="pill good">✓ 目標達成</span>'
+    status = total >= target ? '<span class="pill good"><i class="i i-check"></i> 目標達成</span>'
       : `<span class="pill warn">あと ${fmtMin(target - total)}</span>`;
   }
   const subs = subjectMinutes(ss);
@@ -478,7 +588,7 @@ function dayHtml() {
       ${status}
     </div>
     ${target ? `<div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="${target}" aria-valuenow="${total}"><i style="width:${Math.min(100, total / target * 100)}%"></i></div>` : ''}
-    ${isToday && a ? `<p class="live">● いま勉強中：${SUBJECT_BY_ID[a.subject].name}（${a.pausedAt ? '休憩中・' : ''}${Math.floor(activeElapsedSec() / 60)}分経過）</p>` : ''}
+    ${isToday && a ? `<p class="live">● いま勉強中：${SUBJECT_BY_ID[a.subject].name}（${a.pausedAt ? '休憩中・' : ''}${Math.ceil(activeElapsedSec() / 60)}分経過）</p>` : ''}
     <h3>教科ごと</h3>
     ${shown.length ? `<div class="subj-list">${shown.map(x => `<div class="subj-row">
         <span class="sname">${x.sub.icon} ${x.sub.name}${S.parent.priority.includes(x.sub.id) ? '<em class="prio">優先</em>' : ''}</span>
@@ -487,8 +597,9 @@ function dayHtml() {
       : '<p class="muted">この日の記録はありません。</p>'}
     ${ss.length ? `<h3>記録</h3><ul class="sessions">${ss.slice().reverse().map(s => `<li>
         <span class="time">${s.late ? `〜${hhmm(s.at)}ごろ` : `${hhmm(s.at - s.minutes * 60000)}〜${hhmm(s.at)}`}</span>
-        <span>${SUBJECT_BY_ID[s.subject].icon} ${SUBJECT_BY_ID[s.subject].name}${s.course ? `<small class="sc">📚 ${esc(courseName(s.course))}</small>` : ''}</span>
-        <b class="${s.review === 'ng' ? 'ng' : ''}">${s.okMin ? `<s>${fmtMin(s.minutes)}</s> ` : ''}${fmtMin(s.okMin ?? s.minutes)}</b>${s.goalMet ? '<span class="tag">目標達成</span>' : ''}${reviewTag(s)}</li>`).join('')}</ul>` : ''}
+        <span>${SUBJECT_BY_ID[s.subject].icon} ${SUBJECT_BY_ID[s.subject].name}${s.course ? `<small class="sc">${esc(courseName(s.course))}</small>` : ''}</span>
+        <b class="${s.review === 'ng' ? 'ng' : ''}">${s.okMin ? `<s>${fmtMin(s.minutes)}</s> ` : ''}${fmtMin(s.okMin ?? s.minutes)}</b>${s.goalMet ? '<span class="tag">目標達成</span>' : ''}${reviewTag(s)}${s.note || s.comment ? `<span class="snote">${esc(s.note || '')}${s.comment ? `<em>${esc(s.comment)}</em>` : ''}</span>` : ''}</li>`).join('')}</ul>` : ''}
+    ${(td => td.length ? `<h3>終わらせたやること</h3><ul class="sessions">${td.map(t => `<li><span>${esc(t.title)}</span><b></b><span class="tag ${t.st === 'wait' ? 'wait' : 'ok'}">${t.st === 'wait' ? '評価待ち' : GRADES[t.grade].name}</span></li>`).join('')}</ul>` : '')(S.todos.filter(t => t.day === day && (t.st === 'wait' || t.st === 'ok')))}
   </section>`;
 }
 
@@ -497,7 +608,7 @@ function reviewTag(s) {
 }
 function reviewState(s) {
   if (s.review === 'pending') return sentReviews()[s.at] ? '<span class="tag">反映待ち</span>' : '<span class="tag wait">承認待ち</span>';
-  if (s.review === 'ok') return `<span class="tag ok">承認 ⭐${s.gotStars}</span>`;
+  if (s.review === 'ok') return `<span class="tag ok">${s.grade ? GRADES[s.grade].name : '承認'} <i class="i i-star"></i>${s.gotStars}</span>`;
   if (s.review === 'ng') return '<span class="tag ng">却下</span>';
   return '';
 }
@@ -560,14 +671,18 @@ function settingsHtml() {
       <label>平日（月〜金）${targetSelect('t-weekday', d.target.weekday)}</label>
       <label>土日${targetSelect('t-weekend', d.target.weekend, WEEKEND_TARGET_OPTIONS)}</label>
     </div>
-    <p class="note">お子さまのホーム画面に「今日の目標」と残り時間が表示されます。達成すると ⭐+${TARGET_BONUS.stars} のボーナス。</p>
+    <p class="note">お子さまのホーム画面に「今日の目標」と残り時間が表示されます。達成すると <i class="i i-star"></i>+${TARGET_BONUS.stars} のボーナス。</p>
+    <h3>朝の勉強（学校へ行く前）</h3>
+    <div class="targets"><label>平日は何時まで<input id="am-end" type="time" value="${d.morning.end}"></label><label>土日は何時まで<input id="am-endoff" type="time" value="${d.morning.endOff}"></label></div>
+    <div class="targets"><label>漢字でやること<input id="am-kanji" maxlength="24" value="${esc(d.morning.kanji)}"></label><label>計算でやること<input id="am-keisan" maxlength="24" value="${esc(d.morning.keisan)}"></label></div>
+    <p class="note">朝になると、お子さまのホーム画面の「やること」の一番上に出ます。時間内に両方終えると、スターとガチャチケットが入ります。長い休みの間は、平日の時刻を遅めにしてください。</p>
     <h3>優先して学習させたい教科</h3>
     <div class="prio-grid">${SUBJECTS.map(s => {
       const on = d.priority.includes(s.id);
       return `<button class="prio-btn ${on ? 'on' : ''}" data-s="${s.id}" aria-pressed="${on}">
         <span class="pi">${s.icon}</span>${s.name}<span class="check">${on ? '優先' : ''}</span></button>`;
     }).join('')}</div>
-    <p class="note">選んだ教科には「おすすめ」の印がつき、勉強すると ⭐が${PRIORITY_STAR_RATE}倍になります。1〜2教科にしぼるのがおすすめです。</p>
+    <p class="note">選んだ教科には「おすすめ」の印がつき、勉強すると スターが${PRIORITY_STAR_RATE}倍になります。1〜2教科にしぼるのがおすすめです。</p>
     <div class="save-row">
       ${dirty ? '<button class="btn ghost" id="revert">元に戻す</button>' : ''}
       <button class="btn" id="save" ${dirty ? '' : 'disabled'}>${dirty ? '保存する' : '保存済み'}</button>
@@ -598,7 +713,7 @@ function footHtml() {
 
 // 学習の設定と講座の⭐を保存する
 async function saveDraft() {
-  const next = { target: { ...draft.target }, priority: [...draft.priority], courseDefault: draft.courseDefault, courseStars: { ...draft.courseStars } };
+  const next = { target: { ...draft.target }, priority: [...draft.priority], courseDefault: draft.courseDefault, courseStars: { ...draft.courseStars }, morning: { ...draft.morning } };
   if (mode === 'cloud') {
     try { await Cloud.saveParentSettings(cloud.user.uid, next); } catch (e) { toast('保存できませんでした'); return; }
     draft = null;
@@ -619,6 +734,8 @@ function bind() {
 
   $('#t-weekday').onchange = e => { draft.target.weekday = +e.target.value; render(); };
   $('#t-weekend').onchange = e => { draft.target.weekend = +e.target.value; render(); };
+  const am = { '#am-end': 'end', '#am-endoff': 'endOff', '#am-kanji': 'kanji', '#am-keisan': 'keisan' };
+  for (const [sel, k] of Object.entries(am)) $(sel).onchange = e => { draft.morning[k] = e.target.value.trim() || MORNING_DEFAULT[k]; render(); };
   $$('.prio-btn').forEach(b => b.onclick = () => {
     const id = b.dataset.s;
     draft.priority = draft.priority.includes(id) ? draft.priority.filter(x => x !== id)
@@ -653,7 +770,7 @@ function renderLock(root) {
     <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="暗証番号">
     <button class="btn" id="unlock">開く</button>
     <details><summary>暗証番号を忘れた場合</summary>
-      <p class="note">ゲーム画面の ⚙️設定 → 保護者の方へ → 「データをダウンロード」で保存したファイルを開くと、"pin" の項目で確認できます。</p></details>
+      <p class="note">ゲーム画面の 設定 → 保護者の方へ → 「データをダウンロード」で保存したファイルを開くと、"pin" の項目で確認できます。</p></details>
   </section>`;
   const inp = $('#pin');
   const tryOpen = () => {
@@ -669,7 +786,7 @@ function renderLock(root) {
 
 // ゲーム（別のタブ）で記録が増えたら表示を更新する。編集中の設定はそのまま残す
 // 承認の時間を入力している途中なら、書き換えないで入力が終わってから更新する
-function editing() { return !!document.activeElement?.closest('.rv-list, .gift, .course-set'); }
+function editing() { return !!document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName) && !!document.activeElement?.closest('.rv-list, .gift, .course-set, .todo'); }
 // 入力が終わったら更新する（ボタンを押すまで待てるよう、少し遅らせる）
 function softRender() {
   if (!editing()) { render(); return; }

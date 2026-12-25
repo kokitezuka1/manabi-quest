@@ -1,24 +1,26 @@
 'use strict';
 // ===== ゲームのマスターデータ =====
 
+// icon は1文字の見出し（教科書の背のような色つきの札）。色は白い文字が読める濃さにしている
+const badge = (id, ch) => `<i class="sj sj-${id}">${ch}</i>`;
 const SUBJECTS = [
-  { id: 'sansu',  name: '算数',   icon: '🔢', color: '#ff6b3d', el: 'fire' },
-  { id: 'kokugo', name: '国語',   icon: '📖', color: '#3ddc84', el: 'flower' },
-  { id: 'rika',   name: '理科',   icon: '🔬', color: '#b26bff', el: 'mystery' },
-  { id: 'shakai', name: '社会',   icon: '🗾', color: '#e0a243', el: 'earth' },
-  { id: 'eigo',   name: '英語',   icon: '🔤', color: '#3db4ff', el: 'water' },
-  { id: 'other',  name: 'その他', icon: '✏️', color: '#ffd84d', el: 'light' },
+  { id: 'sansu',  name: '算数',   icon: badge('sansu', '算'),  color: '#c8402f', el: 'fire' },
+  { id: 'kokugo', name: '国語',   icon: badge('kokugo', '国'), color: '#2f7d4f', el: 'flower' },
+  { id: 'rika',   name: '理科',   icon: badge('rika', '理'),   color: '#6b4c9a', el: 'mystery' },
+  { id: 'shakai', name: '社会',   icon: badge('shakai', '社'), color: '#a8661a', el: 'earth' },
+  { id: 'eigo',   name: '英語',   icon: badge('eigo', '英'),   color: '#22639c', el: 'water' },
+  { id: 'other',  name: 'その他', icon: badge('other', '他'),  color: '#5d6b77', el: 'light' },
 ];
 const SUBJECT_BY_ID = Object.fromEntries(SUBJECTS.map(s => [s.id, s]));
 
 // 属性（id は保存データとの互換のため変えない）
 const ELEMENTS = {
-  fire:    { name: '炎',   icon: '🔥', color: '#ff6b3d' },
-  flower:  { name: '森',   icon: '🌿', color: '#3ddc84' },
-  mystery: { name: '雷',   icon: '⚡', color: '#b26bff' },
-  earth:   { name: '大地', icon: '⛰️', color: '#e0a243' },
-  water:   { name: '水',   icon: '💧', color: '#3db4ff' },
-  light:   { name: '光',   icon: '✨', color: '#ffd84d' },
+  fire:    { name: '炎',   icon: '', color: '#c8402f' },
+  flower:  { name: '森',   icon: '', color: '#2f7d4f' },
+  mystery: { name: '雷',   icon: '', color: '#6b4c9a' },
+  earth:   { name: '大地', icon: '', color: '#a8661a' },
+  water:   { name: '水',   icon: '', color: '#22639c' },
+  light:   { name: '光',   icon: '', color: '#a88a00' },
 };
 const SUBJECT_BY_EL = Object.fromEntries(SUBJECTS.map(s => [s.el, s]));
 
@@ -127,15 +129,15 @@ const EVOLVE_LV = [10, 25];   // Lv10で第2形態、Lv25で第3形態
 // short: 地域タブに出す短い名前
 // last: 大陸の最後の地域（ボスを倒すとS選択契約書）
 const REGIONS = [
-  { id: 'usa_pac', name: 'アメリカ太平洋岸', short: '太平洋岸', flag: '🇺🇸', bg: ['#1c3a6e', '#0a1430'] },
-  { id: 'usa_mtn', name: 'アメリカ山岳部',   short: '山岳部',   flag: '🇺🇸', bg: ['#5a3a1c', '#1a0e06'] },
-  { id: 'usa_mw',  name: 'アメリカ中西部',   short: '中西部',   flag: '🇺🇸', bg: ['#3a5a1c', '#0e1a06'] },
-  { id: 'usa_s',   name: 'アメリカ南部',     short: '南部',     flag: '🇺🇸', bg: ['#6a3a1a', '#1e0e06'] },
-  { id: 'usa_se',  name: 'アメリカ南東部',   short: '南東部',   flag: '🇺🇸', bg: ['#1a5a5a', '#061a1a'] },
-  { id: 'usa_ne',  name: 'アメリカ北東部',   short: '北東部',   flag: '🇺🇸', bg: ['#2a2f6a', '#0a0c26'], last: true },
-  { id: 'europe', name: 'ヨーロッパ', flag: '🇪🇺', bg: ['#2a2f6a', '#0e1030'], bbox: [-11, 35, 30, 58], main: [], last: true },
-  { id: 'mideast', name: '中東',      flag: '🕌', bg: ['#6a4a1a', '#1e1206'], bbox: [24, 20, 60, 47], main: [], last: true },
-  { id: 'asia',   name: 'アジア',     flag: '🌏', bg: ['#6a1a2a', '#1a0610'], bbox: [68, -2, 145, 47], main: [392], last: true },
+  { id: 'usa_pac', name: 'アメリカ太平洋岸', short: '太平洋岸', flag: '', bg: ['#1c3a6e', '#0a1430'] },
+  { id: 'usa_mtn', name: 'アメリカ山岳部',   short: '山岳部',   flag: '', bg: ['#5a3a1c', '#1a0e06'] },
+  { id: 'usa_mw',  name: 'アメリカ中西部',   short: '中西部',   flag: '', bg: ['#3a5a1c', '#0e1a06'] },
+  { id: 'usa_s',   name: 'アメリカ南部',     short: '南部',     flag: '', bg: ['#6a3a1a', '#1e0e06'] },
+  { id: 'usa_se',  name: 'アメリカ南東部',   short: '南東部',   flag: '', bg: ['#1a5a5a', '#061a1a'] },
+  { id: 'usa_ne',  name: 'アメリカ北東部',   short: '北東部',   flag: '', bg: ['#2a2f6a', '#0a0c26'], last: true },
+  { id: 'europe', name: 'ヨーロッパ', flag: '', bg: ['#2a2f6a', '#0e1030'], bbox: [-11, 35, 30, 58], main: [], last: true },
+  { id: 'mideast', name: '中東',      flag: '', bg: ['#6a4a1a', '#1e1206'], bbox: [24, 20, 60, 47], main: [], last: true },
+  { id: 'asia',   name: 'アジア',     flag: '', bg: ['#6a1a2a', '#1a0610'], bbox: [68, -2, 145, 47], main: [392], last: true },
 ];
 const REGION_BY_ID = Object.fromEntries(REGIONS.map(r => [r.id, r]));
 
@@ -366,9 +368,8 @@ const CITIES = [
     facts: ['794年に平安京として都になり、1000年以上にわたって日本の都だった。',
             '清水寺や金閣（鹿苑寺）など17の寺社や城が「古都京都の文化財」として世界遺産に登録されている。'] },
 ];
-// 2026-11-03 の全国統一小学生テストの結果（社会34.0・国語36.7・理科44.0・算数58.8）をもとに、街の弱点教科の割合を調整した。
-// 弱点教科を勉強するとボスへのダメージが2倍。社会14・国語13・理科10・算数7・英語6・その他4（全54街）。
-// 元の弱点と違う街は、豆知識（facts）はそのままで、弱点の理由だけを差し替える。
+// のばしたい教科の街を多めにするため、一部の街の弱点教科を差し替える（社会14・国語13・理科10・算数7・英語6・その他4、全54街）。
+// 弱点教科を勉強すると、守護者へのダメージが2倍になる。豆知識（facts）はそのまま。
 const WEAK_PLAN = { lasvegas: 'shakai', chicago: 'shakai', nashville: 'shakai', hartford: 'shakai', london: 'shakai',
   paris: 'kokugo', petra: 'kokugo', baghdad: 'kokugo', delhi: 'kokugo', singapore: 'rika' };
 for (const c of CITIES) {
@@ -376,7 +377,7 @@ for (const c of CITIES) {
   if (s && s !== c.subject) {
     c.subject0 = c.subject;
     c.subject = s;
-    c.why = 'テスト結果から、いまのきみにいちばん効く教科。この街の守護者は' + SUBJECT_BY_ID[s].name + 'の力に弱い';
+    c.why = 'この街の守護者は' + SUBJECT_BY_ID[s].name + 'の力に弱い';
   }
 }
 const CITY_BY_ID = Object.fromEntries(CITIES.map(c => [c.id, c]));
@@ -392,17 +393,19 @@ const TITLES = [
 ];
 
 // 今日のミッション（毎日リセット）
+// 時間の長さより「何かを終わらせたか」で達成できるものを中心にする。cur の t は todayStats()
 const MISSIONS = [
-  { id: 'm10',  label: '今日10分勉強する', reward: { stars: 10 },  cur: t => t.minutes,  max: 10 },
-  { id: 'goal', label: '目標時間を達成する', reward: { stars: 10 },  cur: t => t.goals,    max: 1 },
-  { id: 'two',  label: '2教科を勉強する', reward: { stars: 15 },  cur: t => t.subjects, max: 2 },
-  { id: 'm30',  label: '今日30分勉強する', reward: { stars: 15 },  cur: t => t.minutes,  max: 30 },
+  { id: 'task', label: 'やることを1つ終わらせる', reward: { stars: 15 }, cur: t => t.done,     max: 1 },
+  { id: 'quiz', label: 'ドリルを1セット解く',     reward: { stars: 10 }, cur: t => t.quizSets, max: 1 },
+  { id: 'two',  label: '2教科を勉強する',         reward: { stars: 15 }, cur: t => t.subjects, max: 2 },
+  { id: 'goal', label: '決めた時間をやりきる',     reward: { stars: 10 }, cur: t => t.goals,    max: 1 },
 ];
-// 朝勉強（朝9時までに、漢字・計算をやるとボーナス）。ふだんのミッションとは別枠
-const MORNING_END_H = 9, MORNING_START_H = 4, MORNING_MIN = 5;
+// 朝の勉強（学校へ行く前に、漢字と計算を終わらせる）。ふだんのミッションとは別枠。何時までか・何をやるかは保護者ページで変えられる
+const MORNING_START_H = 4, MORNING_MIN = 5;
+const MORNING_DEFAULT = { end: '08:00', endOff: '10:00', kanji: '漢字ドリル1ページ', keisan: '計算ドリル1ページ' };   // endOff: 土日
 const MORNING_TOPICS = [
-  { id: 'kanji',  subject: 'kokugo', icon: '✍️', name: '漢字', reward: { stars: 20 } },
-  { id: 'keisan', subject: 'sansu',  icon: '🧮', name: '計算', reward: { stars: 20 } },
+  { id: 'kanji',  subject: 'kokugo', name: '漢字', reward: { stars: 20 } },
+  { id: 'keisan', subject: 'sansu',  name: '計算', reward: { stars: 20 } },
 ];
 const MORNING_BOTH = { tickets: 1, stars: 20 };
 const ALL_MISSION_BONUS = { stars: 20 };
@@ -424,7 +427,8 @@ const CONTRACTS = {
   ssel: { name: 'S選択契約書', r: 5, pick: true,  desc: 'Sランクの仲間から好きな1体を選べる' },
 };
 const CONTRACT_ORDER = ['ssel', 's', 'a'];
-const STREAK_CONTRACTS = { 30: 's', 100: 'ssel' };   // 連続日数のごほうび
+// 連続日数の契約書：30日ごとにS契約書、100日ごとにS選択契約書
+const streakContract = n => n > 0 && n % 100 === 0 ? 'ssel' : n > 0 && n % 30 === 0 ? 's' : null;
 
 // 保護者ページの設定
 const PRIORITY_STAR_RATE = 1.5;          // 優先教科を勉強すると⭐が1.5倍

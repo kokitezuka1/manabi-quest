@@ -62,7 +62,7 @@ const FX = (() => {
   const cv = document.getElementById('fx');
   const g = cv.getContext('2d');
   let parts = [], running = false, k = 1, star = null;
-  const COLORS = ['#ff5c8a', '#ffb300', '#6c5ce7', '#2f9bff', '#2fae5a', '#ff7a45', '#ffe14d'];
+  const COLORS = ['#c8402f', '#f0b400', '#22639c', '#2f7d4f', '#ffffff', '#1c2a33'];
   // 軽量モード（低スペック端末）では、解像度と粒の数を減らす
   const lite = () => document.documentElement.classList.contains('lite');
   function resize() {
@@ -70,14 +70,16 @@ const FX = (() => {
     cv.width = Math.round(innerWidth * k); cv.height = Math.round(innerHeight * k);
   }
   addEventListener('resize', resize); resize();
-  // ⭐は毎回文字を描かず、1回だけ描いた画像を使い回す
+  // 星は1回だけ描いた画像を使い回す
   function starImg() {
     if (star) return star;
     star = document.createElement('canvas');
     star.width = star.height = 32;
     const c = star.getContext('2d');
-    c.font = '26px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText('⭐', 16, 17);
+    c.fillStyle = '#f0b400';
+    c.beginPath();
+    for (let i = 0; i < 10; i++) { const r = i % 2 ? 6 : 14, a = -Math.PI / 2 + i * Math.PI / 5; c.lineTo(16 + r * Math.cos(a), 16 + r * Math.sin(a)); }
+    c.fill();
     return star;
   }
   function loop() {
@@ -159,7 +161,7 @@ function floatText(target, text, cls = '') {
   const r = target.getBoundingClientRect();
   const d = document.createElement('div');
   d.className = 'float-text ' + cls;
-  d.textContent = text;
+  d.innerHTML = text;
   d.style.left = (r.left + r.width / 2 + (Math.random() - 0.5) * r.width * 0.6) + 'px';
   d.style.top = (r.top + r.height * 0.3) + 'px';
   document.body.appendChild(d);

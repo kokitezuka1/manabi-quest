@@ -18,9 +18,10 @@ function defaultState() {
     player: null,              // { name, level, xp, stars, tickets, createdAt }
     chars: {},                 // { [id]: { level, exp, count } }
     partner: null,
-    stage: { i: 0, dmg: 0, ver: 2, best: 0 },   // best: いちばん先まで進んだ街（リセットで戻ったときに使う）
+    stage: { i: 0, dmg: 0, ver: 2, best: 0 },   // best: いちばん先まで進んだ街（リセットで戻ったときに使う）。hp: 着いたときに決めた守護者のHP
     sessions: [],              // { subject, minutes, goal, goalMet, date, at, stars, prio, review, okMin, gotStars }
                                //   review: 'pending'（おうちの人の承認待ち）| 'ok'（承認）| 'ng'（却下）。古い記録にはない
+                               //   note: やった内容のメモ、self: 自分の手ごたえ(1〜3)、grade: 保護者の評価(1〜3)、comment: 保護者のひとこと
     reviewNews: [],            // おうちの人が承認・却下した結果（まだ子どもに見せていないもの）
     lastReset: null,           // 最後に当てはめた「仲間のリセット」{ id, contracts, stars }
     resetNews: null,           // リセットされたことのお知らせ（まだ子どもに見せていないもの）
@@ -30,6 +31,11 @@ function defaultState() {
     events: [],                // 運営が設定したイベント（クラウドから受け取ったもの）{ id, name, start, end, pickup: [仲間id], rate }
     daily: { date: '', claimed: [] },
     streak: { count: 0, last: '' },
+    streakPaid: null,          // 連続記録で渡した契約書の合計 { s: 枚数, ssel: 枚数 }（settleStreak）
+    todos: [],                 // やること（tasks.js）
+    todoNews: [],              // 保護者が足したやることのお知らせ（まだ子どもに見せていないもの）
+    morning: {},               // 朝の勉強を「終わった」にした時刻 { [日付]: { kanji: 時刻, keisan: 時刻 } }
+    yearGot: [],               // 一年のふり返りのごほうびを受け取った年
     gacha: { pity: 0, total: 0 },   // pity: 前にSが出てから引いた回数
     contracts: {},             // 持っている契約書 { a: 枚数, s: 枚数, ssel: 枚数 }
     gv: 2,                     // ガチャのルールの版（2 = D〜Sランク・限界突破）
@@ -43,7 +49,7 @@ function defaultState() {
 }
 function defaultParent() {
   // target: 1日の目標（分）、0は未設定。courseDefault: 1講座の⭐、courseStars: 講座ごとに変えた⭐ { [講座id]: ⭐ }
-  return { target: { weekday: 0, weekend: 0 }, priority: [], pin: '', courseDefault: COURSE_STARS, courseStars: {} };
+  return { target: { weekday: 0, weekend: 0 }, priority: [], pin: '', courseDefault: COURSE_STARS, courseStars: {}, morning: { ...MORNING_DEFAULT } };
 }
 
 let S = load();
@@ -61,6 +67,7 @@ function normalize(d) {
   const base = defaultState();
   const parent = { ...base.parent, ...(d.parent || {}) };
   parent.target = { ...base.parent.target, ...(parent.target || {}) };
+  parent.morning = { ...MORNING_DEFAULT, ...(parent.morning || {}) };
   return migrate({ ...base, ...d, settings: { ...base.settings, ...(d.settings || {}) }, parent, contracts: { ...(d.contracts || {}) } }, d.gv || 1);
 }
 // 旧データを今の形に直す
@@ -89,6 +96,7 @@ function migrate(st, gv) {
     if (st.player) st.contracts.a = (st.contracts.a || 0) + 1;
     st.gv = 2;
   }
+  st.todos = tidyTodos(st.todos || []);
   return st;
 }
 function save() {
@@ -108,8 +116,11 @@ function mergeSaves(a, b) {
   const seen = new Set(newer.sessions.map(key));
   const extra = older.sessions.filter(x => !seen.has(key(x)));
   const quiz = Quiz.merge(newer.quiz, older.quiz);
-  if (!extra.length) return { ...newer, quiz };
-  return { ...newer, quiz, sessions: [...newer.sessions, ...extra].sort((x, y) => x.at - y.at) };
+  const todos = mergeTodos(newer.todos || [], older.todos || []);
+  const morning = { ...older.morning };
+  for (const [d, m] of Object.entries(newer.morning || {})) morning[d] = { ...morning[d], ...m };
+  if (!extra.length) return { ...newer, quiz, todos, morning };
+  return { ...newer, quiz, todos, morning, sessions: [...newer.sessions, ...extra].sort((x, y) => x.at - y.at) };
 }
 
 // ---------- プレイヤー ----------
@@ -170,9 +181,30 @@ function addCharExp(id, amount, events) {
     o.exp -= charExpNeed(o.level);
     o.level++;
   }
-  if (o.level >= max) o.exp = 0;   // 上限に達したら、限界突破するまで育たない
+  // 上限に達したら、限界突破するまで育たない。あふれた経験値は返す
+  let rest = 0;
+  if (o.level >= max) { rest = o.exp; o.exp = 0; }
   if (o.level > from) events.push({ type: 'charlv', id, from, to: o.level });
   if (charStage(o.level) > charStage(from)) events.push({ type: 'evolve', id, fromLv: from, toLv: o.level });
+  return rest;
+}
+// パートナーを育てる。上限であふれた分はむだにせず、半分を「次に強い、まだ育つ仲間」に回す
+function trainPartner(amount, events) {
+  const rest = addCharExp(S.partner, amount, events);
+  if (rest < 2) return null;
+  const next = Object.keys(S.chars).filter(id => id !== S.partner && charLevel(id) < charMaxLv(id)).sort((a, b) => charPower(b) - charPower(a))[0];
+  if (!next) return null;
+  const exp = Math.round(rest / 2);
+  addCharExp(next, exp, events);
+  return { id: next, exp };
+}
+// 勉強 min 分ぶんの経験値・仲間の成長・冒険のダメージ（やることの評価や、入れ忘れの承認で使う）
+function studyRewards(subject, min, events) {
+  addXp(min * 10, events);
+  if (!S.partner || !S.chars[S.partner]) return;
+  const match = CHAR_BY_ID[S.partner].el === SUBJECT_BY_ID[subject].el;
+  trainPartner(Math.round(min * 10 * (match ? 1.5 : 1)), events);
+  dealDamage(min, subject, events);
 }
 
 // ---------- ステージ（世界一周） ----------
@@ -184,9 +216,35 @@ function stageInfo(i) {
   const region = REGION_BY_ID[city.region];
   const sub = CITIES.filter(c => c.region === city.region).indexOf(city);
   const enemy = { e: city.e, n: city.n, weak: SUBJECT_BY_ID[city.subject].el, boss: !!city.boss };
-  // 進むほど敵のHPがどんどん増える（仲間を育てて強くしないと倒しにくくなる）
-  const raw = (100 + i * 60 + i * i * 2.2) * (enemy.boss ? 1.6 : 1);
-  return { i, loop, k, city, region, world: region, regionIdx: REGIONS.indexOf(region), sub, enemy, boss: enemy.boss, hp: Math.round(raw / 10) * 10 };
+  // いまいる街のHPは、着いたときに決めたもの（tunedHp）を使う
+  const hp = i === S.stage.i && S.stage.hp ? S.stage.hp : baseHp(i);
+  return { i, loop, k, city, region, world: region, regionIdx: REGIONS.indexOf(region), sub, enemy, boss: enemy.boss, hp };
+}
+// 進むほど敵のHPがどんどん増える（仲間を育てて強くしないと倒しにくくなる）
+function baseHp(i) {
+  const raw = (100 + i * 60 + i * i * 2.2) * (CITIES[i % CITIES.length].boss ? 1.6 : 1);
+  return Math.round(raw / 10) * 10;
+}
+// 最近2週間の、勉強した日の1日の平均（分）。記録が少ないうちは30分とみなす
+function usualMinutes() {
+  const from = dayOffset(today(), -14), byDay = {};
+  for (const s of S.sessions) if (s.date >= from && s.review !== 'ng') byDay[s.date] = (byDay[s.date] || 0) + sessionMin(s);
+  const days = Object.values(byDay);
+  if (days.length < 3) return 30;
+  return Math.max(20, Math.min(120, days.reduce((a, b) => a + b, 0) / days.length));
+}
+// 街に着いたとき、守護者のHPをその子に合わせる：いまの仲間の強さと、ふだんの1日の勉強量で割って、
+// 短すぎず（半日ぶん以上）、行きづまらない（ふつうの街は約2日、ボスは約3日ぶんまで）範囲におさめる
+const PACE = { min: 0.5, max: 2, bossMax: 3 };
+function tunedHp(i) {
+  const perDay = (10 + (S.partner && S.chars[S.partner] ? charPower(S.partner) : 5)) * usualMinutes();
+  const boss = !!CITIES[i % CITIES.length].boss;
+  const lo = i < 6 ? 0 : perDay * PACE.min, hi = perDay * (boss ? PACE.bossMax : PACE.max);
+  return Math.max(50, Math.round(Math.min(hi, Math.max(lo, baseHp(i))) / 10) * 10);
+}
+function arriveStage(i, best) {
+  S.stage = { i, dmg: 0, ver: 2, best };
+  S.stage.hp = tunedHp(i);
 }
 function currentStage() { return stageInfo(S.stage.i); }
 
@@ -210,9 +268,7 @@ function dealDamage(minutes, subjectId, events) {
     S.stage.dmg += dmg;
     if (S.stage.dmg >= st.hp) {
       clears.push(st.i);
-      S.stage.i++;
-      S.stage.dmg = 0;
-      S.stage.best = Math.max(best, S.stage.i);
+      arriveStage(S.stage.i + 1, Math.max(best, S.stage.i + 1));
     }
   }
   if (clears.length) {
@@ -243,7 +299,7 @@ function planReset(st) {
   const id = CHARACTERS.find(c => c.r === 1 && c.el === el && !c.limited).id;   // 今のパートナーと同じ属性のDランク
   const dmg = 10 + RARITY[1].base + RARITY[1].perLv;              // Dランク Lv1 の1分のダメージ
   let i = st.stage.i;
-  while (i > 0 && stageInfo(i).hp / dmg > RESET_CITY_MIN) i--;
+  while (i > 0 && baseHp(i) / dmg > RESET_CITY_MIN) i--;
   return { id, stage: i };
 }
 // 仲間をDランク1体（Lv1）だけにする。cmd: { id, contracts: 契約書も消す, stars: ⭐と🎫も0にする }
@@ -252,7 +308,7 @@ function applyReset(cmd) {
   const plan = planReset(S);
   S.chars = { [plan.id]: { level: 1, exp: 0, count: 1, lb: 0 } };
   S.partner = plan.id;
-  S.stage = { i: plan.stage, dmg: 0, ver: 2, best: Math.max(S.stage.best ?? S.stage.i, S.stage.i) };
+  arriveStage(plan.stage, Math.max(S.stage.best ?? S.stage.i, S.stage.i));
   if (cmd.contracts) S.contracts = {};
   if (cmd.stars) { S.player.stars = 0; S.player.tickets = 0; }
   S.lastReset = { ...cmd };
@@ -283,23 +339,76 @@ function applyGifts(list) {
 }
 
 // ---------- 連続記録 ----------
-function currentStreak() {
-  const t = today();
-  if (S.streak.last === t || S.streak.last === dayOffset(t, -1)) return S.streak.count;
-  return 0;
+// 連続記録は、勉強した日の一覧から数える（端末を2台使ったときや、入れ忘れを足したときにずれないように）
+const STREAK_TICKETS = { 3: 1, 7: 2, 14: 2, 21: 2, 30: 2, 50: 2, 100: 2, 150: 2, 200: 2, 250: 2, 300: 2, 365: 5 };
+function studyDays() {
+  const days = new Set();
+  for (const s of S.sessions) {
+    if (s.review === 'ng' || (s.late && s.review === 'pending')) continue;
+    days.add(s.date);
+    if (!s.late) days.add(dateKey(new Date(s.at - s.minutes * 60000)));   // 日をまたいだ勉強は、始めた日も数える
+  }
+  for (const t of S.todos) if (t.day && (t.st === 'wait' || t.st === 'ok')) days.add(t.day);
+  for (const [d, m] of Object.entries(S.morning)) if (Object.keys(m).length) days.add(d);
+  if (S.streak.last) for (let i = 0; i < S.streak.count; i++) days.add(dayOffset(S.streak.last, -i));
+  return days;
 }
+function runEnding(day, days) { let n = 0; while (days.has(dayOffset(day, -n))) n++; return n; }
+function currentStreak(days = studyDays()) {
+  const t = today();
+  return runEnding(t, days) || runEnding(dayOffset(t, -1), days);
+}
+// 連続した日のかたまり [{ from, to, len }]（古い順）
+function studyRuns(days = studyDays()) {
+  const runs = [];
+  for (const d of [...days].sort()) {
+    const r = runs[runs.length - 1];
+    if (r && dayOffset(r.to, 1) === d) { r.to = d; r.len++; } else runs.push({ from: d, to: d, len: 1 });
+  }
+  return runs;
+}
+function bestStreak() { return Math.max(0, ...studyRuns().map(r => r.len)); }
+// 次に契約書がもらえる日数
+function nextStreakContract(n = currentStreak()) { let k = n + 1; while (!streakContract(k)) k++; return { at: k, left: k - n, kind: streakContract(k) }; }
+
 function touchStreak(events) {
   const t = today();
   if (S.streak.last === t) return;
-  S.streak.count = S.streak.last === dayOffset(t, -1) ? S.streak.count + 1 : 1;
-  S.streak.last = t;
+  S.streak = { count: runEnding(dayOffset(t, -1), studyDays()) + 1, last: t };
   const stars = 5 + Math.min(S.streak.count, 7) * 5;
-  const tickets = [3, 7, 14, 21, 30, 50, 100].includes(S.streak.count) ? (S.streak.count >= 7 ? 2 : 1) : 0;
-  const contract = STREAK_CONTRACTS[S.streak.count] || null;
+  const tickets = STREAK_TICKETS[S.streak.count] || 0;
   S.player.stars += stars;
   S.player.tickets += tickets;
-  if (contract) addContract(contract);
-  events.push({ type: 'login', streak: S.streak.count, stars, tickets, contract });
+  events.push({ type: 'login', streak: S.streak.count, stars, tickets });
+  settleStreak(events);
+}
+// 連続記録の契約書：これまでの連続記録から「もらえるはずの枚数」を数え、足りない分だけ渡す。
+// その日ちょうどに渡すやり方だと、端末の同期や入れ忘れの修正で日数が飛んだときに、もらいそこねることがあった
+function settleStreak(events) {
+  if (!S.player) return false;
+  const due = { s: 0, ssel: 0 };
+  let longest = 0;
+  for (const r of studyRuns()) {
+    longest = Math.max(longest, r.len);
+    for (let n = 1; n <= r.len; n++) { const k = streakContract(n); if (k) due[k]++; }
+  }
+  const paid = S.streakPaid || { s: 0, ssel: 0 }, contracts = [];
+  for (const k of ['s', 'ssel']) for (let n = paid[k]; n < due[k]; n++) { contracts.push(k); addContract(k); }
+  if (!contracts.length && S.streakPaid) return false;
+  S.streakPaid = { s: Math.max(paid.s, due.s), ssel: Math.max(paid.ssel, due.ssel) };
+  if (contracts.length) events.push({ type: 'streakgift', streak: longest, contracts });
+  return contracts.length > 0;
+}
+// 起動したとき・記録が届いたときに整える
+function settleAll() {
+  if (!S.player) return;
+  const events = [];
+  const first = !S.streakPaid;
+  settleStreak(events);
+  const tune = !S.stage.hp;
+  if (tune) { S.stage.hp = Math.max(tunedHp(S.stage.i), S.stage.dmg + 10); }
+  if (events.length) S.eventQueue = [...(S.eventQueue || []), ...events].slice(-20);
+  if (events.length || first || tune) save();
 }
 
 // ---------- 勉強終了 ----------
@@ -332,12 +441,20 @@ function finishSession(subject, minutes, goal, goalMet, course = null, topic = n
   addXp(xp, events);
   const match = CHAR_BY_ID[partner].el === SUBJECT_BY_ID[subject].el;
   const cexp = Math.round(minutes * 10 * (match ? 1.5 : 1));
-  addCharExp(partner, cexp, events);
+  const shared = trainPartner(cexp, events);
   const battle = dealDamage(minutes, subject, events);
 
   S.active = null;
   save();
-  return { subject, minutes, goal, goalMet, course, topic, xp, stars, prio, cexp, match, partner, xpBefore, charBefore, battle, events };
+  return { at, subject, minutes, goal, goalMet, course, topic, shared, xp, stars, prio, cexp, match, partner, xpBefore, charBefore, battle, events };
+}
+// 結果の画面で書いた「やった内容」と手ごたえを記録に付ける（保護者の評価の材料になる）
+function noteSession(at, { note, self }) {
+  const s = S.sessions.find(x => x.at === at);
+  if (!s) return;
+  if (note != null) s.note = String(note).trim().slice(0, TASK_MEMO_MAX);
+  if (self != null) s.self = self;
+  save();
 }
 function starsFor(minutes, goalMet, subject) {
   const base = minutes + (goalMet ? 5 : 0);
@@ -365,14 +482,17 @@ function applyReviews(decisions) {
     if (d.st === 'ok') {
       const min = Math.max(1, Math.min(s.minutes, Math.round(+d.min) || s.minutes));
       if (min !== s.minutes) s.okMin = min;
-      s.gotStars = reviewStars(s, min);
+      if (GRADES[d.grade]) s.grade = +d.grade;
+      if (d.comment) s.comment = String(d.comment).slice(0, 60);
+      s.gotStars = reviewStars(s, min) + (s.grade ? GRADES[s.grade].bonus : 0);
       s.review = 'ok';
       S.player.stars += s.gotStars;
-      if (s.late) { lateRewards(s, min, events); lateOk = true; }
+      if (s.late) { studyRewards(s.subject, min, events); lateOk = true; }
     } else if (d.st === 'ng') {
       s.review = 'ng';
+      if (d.comment) s.comment = String(d.comment).slice(0, 60);
     } else continue;
-    news.push({ at: s.at, subject: s.subject, minutes: s.minutes, okMin: s.okMin, review: s.review, stars: s.gotStars || 0, course: s.course, late: s.late });
+    news.push({ at: s.at, subject: s.subject, minutes: s.minutes, okMin: s.okMin, review: s.review, stars: s.gotStars || 0, course: s.course, late: s.late, grade: s.grade, comment: s.comment });
   }
   if (!news.length) return 0;
   if (lateOk) fillStreak(events);
@@ -399,45 +519,27 @@ function addLateSession({ date, subject, minutes, course = null, endTime = '19:0
   save();
   return s;
 }
-// 承認された入れ忘れの分の経験値・仲間の成長・冒険のダメージ
-function lateRewards(s, min, events) {
-  addXp(min * 10, events);
-  const partner = S.partner;
-  if (partner && S.chars[partner]) {
-    const match = CHAR_BY_ID[partner].el === SUBJECT_BY_ID[s.subject].el;
-    addCharExp(partner, Math.round(min * 10 * (match ? 1.5 : 1)), events);
-    dealDamage(min, s.subject, events);
-  }
-}
-// 入れ忘れが承認されたら、勉強した日をつなぎ直して連続記録を伸ばす（今の連続記録は減らさない）
+// 入れ忘れが承認されたら、連続記録をつなぎ直す（今の連続記録は減らさない）
 function fillStreak(events) {
-  const days = new Set(S.sessions.filter(s => s.review !== 'ng' && !(s.late && s.review === 'pending')).map(s => s.date));
-  if (S.streak.last) for (let i = 0; i < S.streak.count; i++) days.add(dayOffset(S.streak.last, -i));
-  const last = [...days].sort().pop();
-  if (!last) return;
-  let count = 0;
-  while (days.has(dayOffset(last, -count))) count++;
-  if (last < S.streak.last || (last === S.streak.last && count <= S.streak.count)) return;
-  // 前の連続記録とつながったなら、その日数までの節目はもうもらっている
-  const before = S.streak.last && dayOffset(last, -(count - 1)) <= S.streak.last ? S.streak.count : 0;
-  S.streak = { count, last };
-  const now = currentStreak();   // 今日か昨日まで続いていなければ、過去の記録を直しただけ
-  if (!now || now <= before) return;
-  // 新しく届いた節目（3・7・14…日）のチケットと契約書
-  let tickets = 0;
-  const contracts = [];
-  for (let n = before + 1; n <= now; n++) {
-    if ([3, 7, 14, 21, 30, 50, 100].includes(n)) tickets += n >= 7 ? 2 : 1;
-    if (STREAK_CONTRACTS[n]) contracts.push(STREAK_CONTRACTS[n]);
+  const days = studyDays(), t = today();
+  const end = days.has(t) ? t : days.has(dayOffset(t, -1)) ? dayOffset(t, -1) : null;
+  const before = S.streak.last && S.streak.last >= dayOffset(t, -1) ? S.streak.count : 0;
+  if (end) {
+    const count = runEnding(end, days);
+    if (count > before) {
+      let tickets = 0;
+      for (let n = before + 1; n <= count; n++) tickets += STREAK_TICKETS[n] || 0;
+      S.streak = { count, last: end };
+      S.player.tickets += tickets;
+      events.push({ type: 'streakfix', from: before, streak: count, tickets });
+    }
   }
-  S.player.tickets += tickets;
-  contracts.forEach(addContract);
-  events.push({ type: 'streakfix', from: before, streak: now, tickets, contracts });
+  settleStreak(events);
 }
 // 記録から、承認・却下が決まったものを取り出す（ほかのタブで承認されたときに使う）
 function decisionsFrom(sessions) {
   const d = {};
-  for (const s of sessions || []) if (s.review === 'ok' || s.review === 'ng') d[s.at] = { st: s.review, min: s.okMin ?? s.minutes };
+  for (const s of sessions || []) if (s.review === 'ok' || s.review === 'ng') d[s.at] = { st: s.review, min: s.okMin ?? s.minutes, grade: s.grade, comment: s.comment };
   return d;
 }
 
@@ -508,9 +610,15 @@ function gainChar(id, events) {
     o.lb = (o.lb || 0) + 1;
     return { id, r, isNew: false, lb: o.lb, maxLv: charMaxLv(id) };
   }
-  const bonus = 100 * r;
-  addCharExp(id, bonus, events);
-  return { id, r, isNew: false, bonus };
+  if (o.level < charMaxLv(id)) {
+    const bonus = 100 * r;
+    addCharExp(id, bonus, events);
+    return { id, r, isNew: false, bonus };
+  }
+  // もう育ちきっている仲間なら、⭐になって戻ってくる
+  const back = 10 * r;
+  S.player.stars += back;
+  return { id, r, isNew: false, back };
 }
 
 function pullGacha(kind) {
@@ -562,6 +670,8 @@ function todayStats() {
     subjects: new Set(ss.map(s => s.subject)).size,
     goals: ss.filter(s => s.goalMet).length,
     sessions: ss.length,
+    done: S.todos.filter(x => x.day === t && (x.st === 'wait' || x.st === 'ok')).length + ss.filter(s => s.course).length,   // 終わらせた「やること」と講座
+    quizSets: S.quiz && S.quiz.daily && S.quiz.daily.date === t ? S.quiz.daily.sets : 0,
     bySubject: SUBJECTS.map(sub => ({ sub, min: ss.filter(s => s.subject === sub.id).reduce((a, s) => a + sessionMin(s), 0) })),
   };
 }
@@ -569,7 +679,7 @@ function missionList() {
   ensureDaily();
   const t = todayStats();
   const list = MISSIONS.map(m => {
-    const cur = Math.min(m.cur(t), m.max);
+    const cur = Math.min(m.cur(t) || 0, m.max);
     return { ...m, cur, done: cur >= m.max, claimed: S.daily.claimed.includes(m.id) };
   });
   const allDone = list.every(m => m.claimed);
@@ -577,41 +687,57 @@ function missionList() {
     cur: list.filter(m => m.claimed).length, max: MISSIONS.length, done: allDone, claimed: S.daily.claimed.includes('all'), bonus: true });
   return list;
 }
-// 朝勉強：朝9時までに、5分以上やった種目
+// ---------- 朝の勉強（学校へ行く前に、漢字と計算を終わらせる） ----------
+// その日の締め切り（時）。2026-12-24 までの記録は、前の決まり（9時まで）で数える
+const MORNING_RULE_FROM = '2026-12-25';
+function morningEnd(day = today()) {
+  if (day < MORNING_RULE_FROM) return 9;
+  const c = { ...MORNING_DEFAULT, ...(S.parent.morning || {}) };
+  const [h, m] = (isWeekend(day) ? c.endOff : c.end).split(':').map(Number);
+  return h + m / 60;
+}
+function morningEndText() { const e = morningEnd(), m = Math.round(e % 1 * 60); return `${Math.floor(e)}時${m ? m + '分' : ''}`; }
 function isMorningSession(s) {
   const start = new Date(s.at - sessionMin(s) * 60000), h = start.getHours() + start.getMinutes() / 60;
-  return h >= MORNING_START_H && h < MORNING_END_H;
+  return !s.late && h >= MORNING_START_H && h < morningEnd(s.date);
 }
+// その日に終わらせた種目 { kanji: true, keisan: true }（「終わった」を押したもの + タイマーで5分以上やったもの）
+function morningDone(day = today()) {
+  const out = {}, min = {};
+  for (const id of Object.keys(S.morning[day] || {})) out[id] = true;
+  for (const s of S.sessions) if (s.date === day && s.topic && s.review !== 'ng' && isMorningSession(s)) min[s.topic] = (min[s.topic] || 0) + sessionMin(s);
+  for (const [id, n] of Object.entries(min)) if (n >= MORNING_MIN) out[id] = true;
+  return out;
+}
+function morningTask(id) { return ({ ...MORNING_DEFAULT, ...(S.parent.morning || {}) })[id]; }
 function morningList() {
   ensureDaily();
-  const t = today();
-  const ss = S.sessions.filter(s => s.date === t && s.topic && s.review !== 'ng' && isMorningSession(s));
-  const list = MORNING_TOPICS.map(m => {
-    const min = ss.filter(s => s.topic === m.id).reduce((a, s) => a + sessionMin(s), 0);
-    return { id: 'am-' + m.id, label: `${m.icon} 朝勉強：${m.name}`, reward: m.reward, cur: Math.min(min, MORNING_MIN), max: MORNING_MIN,
-      done: min >= MORNING_MIN, claimed: S.daily.claimed.includes('am-' + m.id) };
-  });
-  const both = list.every(m => m.done);
-  list.push({ id: 'am-both', label: '📚 漢字も計算も朝にやった！いいことある', reward: MORNING_BOTH, cur: list.filter(m => m.done).length, max: list.length,
-    done: both, claimed: S.daily.claimed.includes('am-both'), bonus: true });
+  const done = morningDone();
+  const list = MORNING_TOPICS.map(m => ({ id: 'am-' + m.id, topic: m.id, label: morningTask(m.id), reward: m.reward, cur: done[m.id] ? 1 : 0, max: 1,
+    done: !!done[m.id], claimed: S.daily.claimed.includes('am-' + m.id) }));
+  list.push({ id: 'am-both', label: '漢字も計算も終わらせた', reward: MORNING_BOTH, cur: list.filter(m => m.done).length, max: list.length,
+    done: list.every(m => m.done), claimed: S.daily.claimed.includes('am-both'), bonus: true });
   return list;
 }
-// まだ朝にやっていない種目（漢字→計算の順）。なければ null
-function morningNext() {
-  return MORNING_TOPICS.find(m => !morningList().find(x => x.id === 'am-' + m.id).done) || null;
+// まだ終わっていない種目（漢字→計算の順）。なければ null
+function morningNext() { const done = morningDone(); return MORNING_TOPICS.find(m => !done[m.id]) || null; }
+function morningNow() { const h = new Date().getHours() + new Date().getMinutes() / 60; return h >= MORNING_START_H && h < morningEnd(); }
+function morningLeftMin() { const d = new Date(); return Math.max(0, Math.round(morningEnd() * 60 - (d.getHours() * 60 + d.getMinutes()))); }
+// 「終わった」を押したとき（締め切りの前だけ）
+function markMorning(topic, events) {
+  if (!morningNow() || !MORNING_TOPICS.some(m => m.id === topic) || morningDone()[topic]) return false;
+  touchStreak(events);
+  const t = today();
+  S.morning = { ...S.morning, [t]: { ...S.morning[t], [topic]: Date.now() } };
+  save();
+  return true;
 }
-function morningNow() { const h = new Date().getHours() + new Date().getMinutes() / 60; return h >= MORNING_START_H && h < MORNING_END_H; }
-function morningLeftMin() { const d = new Date(); return Math.max(0, Math.round(MORNING_END_H * 60 - (d.getHours() * 60 + d.getMinutes()))); }
 // 漢字も計算も朝のうちに終えた日が、きょうまで何日続いているか（きょうがまだなら昨日まで）
 function morningStreak() {
-  const ok = new Set();
-  const byDay = {};
-  S.sessions.forEach(s => { if (s.topic && s.review !== 'ng' && isMorningSession(s)) { const o = byDay[s.date] || (byDay[s.date] = {}); o[s.topic] = (o[s.topic] || 0) + sessionMin(s); } });
-  for (const [d, o] of Object.entries(byDay)) if (MORNING_TOPICS.every(m => (o[m.id] || 0) >= MORNING_MIN)) ok.add(d);
-  const day = new Date(); let n = 0;
-  const key = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  if (!ok.has(key(day))) day.setDate(day.getDate() - 1);
-  while (ok.has(key(day))) { n++; day.setDate(day.getDate() - 1); }
+  const full = day => { const d = morningDone(day); return MORNING_TOPICS.every(m => d[m.id]); };
+  let day = today(), n = 0;
+  if (!full(day)) day = dayOffset(day, -1);
+  while (full(day)) { n++; day = dayOffset(day, -1); }
   return n;
 }
 function claimMorning(id) {

@@ -56,8 +56,29 @@ function summarize(f) {
     stars: p.stars, tickets: p.tickets, contracts: contractCount(), pulls: st.gacha.total || 0,
     pending: pendingSessions().length,
   };
+  s.balance = balanceFor(st);
   s.alerts = alertsFor(s);
   return s;
+}
+// 最近2週間の記録から、ゲームの進み方がちょうどよいかを見る
+function balanceFor(st) {
+  const from = dayOffset(today(), -13), per = Math.round(usualMinutes());
+  const recent = st.sessions.filter(x => x.date >= from && x.review !== 'ng'), days = new Set(recent.map(x => x.date)).size;
+  const dmg = 10 + (st.partner && st.chars[st.partner] ? charPower(st.partner) : 5), left = Math.max(1, currentStage().hp - st.stage.dmg);
+  const need = Math.ceil(left / dmg);
+  const got = recent.reduce((n, x) => n + (x.gotStars || 0), 0) + st.todos.filter(x => x.st === 'ok' && x.day >= from).reduce((n, x) => n + (x.stars || 0), 0);
+  const late = st.sessions.filter(x => x.review === 'pending' && x.at < Date.now() - 3 * 864e5).length;
+  const q = Quiz.profile(st), full = Object.keys(st.chars).filter(id => charLevel(id) >= charMaxLv(id)).length, run = nextStreakContract();
+  const stuck = st.partner && charLevel(st.partner) >= charMaxLv(st.partner);
+  return [
+    { ok: days >= 7, text: `2週間のうち${days}日勉強・勉強した日は平均${per}分` },
+    { ok: need <= per * 3, text: `いまの守護者はあと${need}分（およそ${Math.max(0.1, Math.round(need / per * 10) / 10)}日ぶん）` },
+    { ok: got > 0, text: `2週間で評価から入ったスター${got}（ガチャ約${Math.floor(got / GACHA.cost1)}回ぶん）` },
+    { ok: !late, text: late ? `3日以上、評価を待っている勉強が${late}件` : '評価はたまっていない' },
+    { ok: !stuck, text: stuck ? 'パートナーがレベル上限で止まっている' : `レベル上限の仲間 ${full}体` },
+    { ok: true, text: `連続${currentStreak()}日（最長${bestStreak()}日）・次の契約書まで${run.left}日・渡した契約書 ${st.streakPaid ? st.streakPaid.s + st.streakPaid.ssel : 0}枚` },
+    { ok: !q.total || (q.recentAcc >= 0.6 && q.recentAcc <= 0.92), text: q.total ? `ドリルの最近の正答率 ${Math.round(q.recentAcc * 100)}%（6〜9割がちょうどよい）` : 'ドリルはまだ' },
+  ];
 }
 // クリアが近いもの（新しい内容を足すめやす）
 function alertsFor(s) {
@@ -175,7 +196,7 @@ function familiesHtml() {
     if (!s || s.empty) return `<div class="fam"><h3>${s ? esc(s.name) : '（記録なし）'}</h3><p class="note">端末 ${kids}台・最後の記録 ${stamp(f.state && f.state.updatedAt)}</p></div>`;
     const pct = (a, b) => Math.round(a / b * 100);
     return `<details class="fam"><summary><span class="fname"><b>${esc(s.name)}</b> Lv.${s.level} <small>${esc(s.title)}</small></span>
-        <span class="fsub">🔥${s.streak}日・7日で${fmtMin(s.weekMin)}・最後の記録 ${stamp(f.state.updatedAt)}</span>
+        <span class="fsub"><i class="i i-flame"></i>${s.streak}日・7日で${fmtMin(s.weekMin)}・最後の記録 ${stamp(f.state.updatedAt)}</span>
         ${s.alerts.length ? `<span class="fchips">${s.alerts.map(a => `<em class="${a.lv}">${esc(a.text)}</em>`).join('')}</span>` : ''}</summary>
       <table class="kv">
         <tr><th>冒険</th><td>${s.stage.region.flag} ${esc(s.stage.city.name)}（${s.k + 1} / ${s.cities}都市${s.loop ? `・${s.loop + 1}周目` : ''}）<div class="bar"><i style="width:${pct(s.k, s.cities)}%"></i></div></td></tr>
@@ -183,12 +204,28 @@ function familiesHtml() {
         <tr><th>仲間</th><td>${s.owned} / ${s.regular}（${s.byRank.map(([r, n, t]) => `${RARITY[r].label} ${n}/${t}`).join('・')}）・限定 ${s.ownedLimited}/${s.limited}・育ちきった仲間 ${s.maxed}<div class="bar"><i style="width:${pct(s.owned, s.regular)}%"></i></div></td></tr>
         <tr><th>講座</th><td>${s.coursesDone} / ${s.coursesTotal}（${s.groups.map(g => `${esc(g.g.short)} ${g.done}/${g.total}`).join('・')}）<div class="bar"><i style="width:${pct(s.coursesDone, s.coursesTotal)}%"></i></div></td></tr>
         <tr><th>勉強</th><td>合計 ${fmtMin(s.totalMin)}・この7日 ${fmtMin(s.weekMin)}・承認待ち ${s.pending}件</td></tr>
-        <tr><th>持ち物</th><td>⭐${s.stars}・🎫${s.tickets}・契約書${s.contracts}枚・ガチャ${s.pulls}回</td></tr>
+        <tr><th>持ち物</th><td><i class="i i-star"></i>${s.stars}・<i class="i i-ticket"></i>${s.tickets}・契約書${s.contracts}枚・ガチャ${s.pulls}回</td></tr>
         <tr><th>端末</th><td>${kids}台</td></tr>
-      </table></details>`;
+        <tr><th>バランス</th><td>${s.balance.map(b => `<span class="bal ${b.ok ? '' : 'off'}">${esc(b.text)}</span>`).join('')}</td></tr>
+      </table><div class="save-row"><button class="btn ghost" data-exp="${esc(f.pid)}">この子のデータを書き出す</button></div></details>`;
   }).join('')}</section>`;
 }
-function bindFamilies() { $$('#reload').forEach(b => b.onclick = loadFamilies); }
+function bindFamilies() {
+  $$('#reload').forEach(b => b.onclick = loadFamilies);
+  $$('[data-exp]').forEach(b => b.onclick = () => {
+    const f = A.families.find(x => x.pid === b.dataset.exp);
+    if (!f || !f.state) return;
+    // 暗証番号と連携の情報は入れない
+    const { cloud, ...d } = JSON.parse(f.state.save);
+    if (d.parent) d.parent = { ...d.parent, pin: '' };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(d)], { type: 'application/json' }));
+    a.download = `manabi-quest-data-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('書き出しました');
+  });
+}
 async function loadFamilies() {
   A.loading = true; render();
   try { A.families = await Cloud.listFamilies(); }
